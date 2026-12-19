@@ -19,6 +19,13 @@ if 'video/*' not in m:
     m = m[:i] + flt + '    ' + m[i:]
 if 'supportsPictureInPicture' not in m:
     m = m.replace('<activity', '<activity android:supportsPictureInPicture="true"', 1)
+if 'READ_MEDIA_VIDEO' not in m:
+    perms = '''    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+'''
+    j = m.rindex('</manifest>')
+    m = m[:j] + perms + m[j:]
 open(mp, 'w', encoding='utf-8').write(m)
 dst = 'android/app/src/main/java/com/ruzaik/player/'
 os.makedirs(dst, exist_ok=True)

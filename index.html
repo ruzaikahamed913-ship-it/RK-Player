@@ -56,16 +56,32 @@ button{font:inherit;color:inherit;cursor:pointer}
 .step{display:flex;align-items:center;gap:10px;margin:8px 0;font-size:14px}
 .step span.v{min-width:64px;text-align:center;color:var(--mut)}
 body.pip #ui,body.pip #hud,body.pip #sub,body.pip #unlock{display:none}
+#home{max-width:720px;padding-top:calc(14px + env(safe-area-inset-top,0px))}
+.hbar{display:flex;align-items:center;gap:2px;margin:2px 0 10px}
+#htitle{flex:1;font-size:22px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-left:4px}
+.hq{width:100%;background:var(--card);border:1px solid var(--bd);color:var(--fg);border-radius:10px;padding:11px;font:inherit;font-size:15px;margin-bottom:8px}
+#lib{margin-top:6px}
+.fr{display:flex;gap:14px;align-items:center;padding:11px 2px;cursor:pointer}
+.fr .ic{font-size:38px;width:60px;text-align:center;flex:none}
+.fr .tx{min-width:0;flex:1}
+.fr .nm{font-size:16px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}
+.fr .sb{font-size:13px;color:var(--mut);margin-top:3px}
+.th{position:relative;width:112px;height:63px;border-radius:7px;background:#262a31;flex:none;display:flex;align-items:center;justify-content:center;font-size:26px;overflow:hidden}
+.th img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.th .du{position:absolute;right:4px;bottom:4px;background:#000b;color:#fff;font-size:11px;padding:1px 5px;border-radius:4px}
+.th .pr{position:absolute;left:0;bottom:0;height:3px;background:var(--acc)}
+.msg{color:var(--mut);line-height:1.6;padding:24px 4px;text-align:center}
+.msg .chip{margin-top:10px}
 </style>
 </head>
 <body>
 <div id="home">
-  <h1>Video Player</h1>
-  <p>Fast, simple and ad-free. Your videos never leave your phone.</p>
-  <button class="big" id="openb">▶ Open videos</button>
-  <button class="big alt" id="urlb">🌐 Play from link</button>
+  <div class="hbar"><button class="ib" id="hback" hidden>←</button><div id="htitle">Video Player</div>
+    <button class="ib" id="hsearch" title="Search">🔍</button><button class="ib" id="hrefresh" title="Refresh">⟳</button></div>
+  <input class="hq" id="hq" placeholder="Search videos and songs" hidden>
+  <div><button class="chip" id="openb">📂 Open file</button><button class="chip" id="urlb">🌐 Play link</button></div>
   <div id="urlrow" hidden><input id="url" placeholder="https://…/video.mp4" inputmode="url"><button id="urlgo">Play</button></div>
-  <div class="feat"><b>Tips</b><br>• Select several videos to make a playlist.<br>• Select a subtitle file (.srt, .vtt, .ass) together with the video and it loads automatically.<br>• Or just tap a video in your gallery or file manager and choose this app.<br>• Plays almost everything: MKV, AVI, FLV, MP4, MOV, WebM, HEVC, AC3, DTS, MP3 and more. Embedded audio tracks and subtitles can be switched too.</div>
+  <div id="lib"></div>
 </div>
 
 <div id="player" hidden>
@@ -133,10 +149,10 @@ function checkNative(){
   try{const n=np();if(!n)return;const s=n.pending();if(!s)return;const o=JSON.parse(s);
     list=[{name:o.name,id:o.id,size:o.size||0}];play(0);}catch(e){}
 }
-window.__checkNative=checkNative;addEventListener('load',checkNative);
+window.__checkNative=checkNative;addEventListener('load',()=>{checkNative();const n=np();if(n)n.scan();});
 
 function enterState(){if(!inP){history.pushState({p:1},'');inP=true;}}
-addEventListener('popstate',()=>{if(inP){inP=false;exitPlayer();}});
+addEventListener('popstate',()=>{if(inP){inP=false;exitPlayer();return;}if(inF){inF=false;showFolders();}});
 function play(i){
   const it=list[i],n=np();if(!it||!n)return;
   if(idx>=0)saveNow();
@@ -154,7 +170,7 @@ function exitPlayer(){
   saveNow();const n=np();
   if(n){n.stop();n.immersive(false);n.orientation('auto');n.keepOn(false);n.setBrightness(-1);}
   cues=[];renderSub();idx=-1;$('sheet').hidden=true;locked=false;$('unlock').hidden=true;brLevel=-1;
-  document.body.classList.remove('playing');show('home');
+  document.body.classList.remove('playing');show('home');renderLib();
 }
 function saveNow(){const it=list[idx];if(it&&S.len>0){try{localStorage.setItem(key(it),S.end?0:S.t/1000);}catch(e){}}}
 
@@ -325,6 +341,63 @@ P.addEventListener('touchend',e=>{
   if(now-lastTap<300){clearTimeout(tapT);lastTap=0;if(x<.33)skip(-10);else if(x>.67)skip(10);else togglePlay();}
   else{lastTap=now;tapT=setTimeout(toggleUI,300);}
 });
+
+/* ---------- media library (folders like MX Player) ---------- */
+let lib=[],libReady=false,libPerm='',view='folders',curFolder=null,thumbs={},inF=false;
+const mb=b=>b>=1e9?(b/1e9).toFixed(2)+' GB':Math.max(1,Math.round(b/1e6))+' MB';
+const natural=(a,b)=>a.n.localeCompare(b.n,undefined,{numeric:true,sensitivity:'base'});
+const folderName=p=>p.split('/').filter(Boolean).pop()||p;
+window.__library=arr=>{lib=arr;libReady=true;libPerm='';renderLib();};
+window.__perm=s=>{libPerm=s;renderLib();};
+window.__thumb=(id,url)=>{thumbs[id]=url;document.querySelectorAll('img[data-t="'+id+'"]').forEach(i=>i.src=url);};
+const tio=new IntersectionObserver(es=>es.forEach(e=>{if(!e.isIntersecting)return;tio.unobserve(e.target);
+  const id=+e.target.dataset.t;if(thumbs[id])e.target.src=thumbs[id];else{const n=np();if(n)n.thumb(id);}}),{rootMargin:'500px'});
+function el(tag,cls,txt){const e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e;}
+function msgBox(text,btns){const m=el('div','msg',text);m.append(document.createElement('br'));(btns||[]).forEach(b=>m.append(chip(b[0],b[1])));return m;}
+function fileRow(x,items,i){
+  const r=el('div','fr'),th=el('div','th');
+  if(x.t==='v'){const im=document.createElement('img');im.dataset.t=x.id;th.append(im);tio.observe(im);}else th.textContent='♪';
+  if(x.d>0)th.append(el('span','du',fmt(x.d/1000)));
+  const pos=+localStorage.getItem('vp:'+x.n+'|'+x.s)||0;
+  if(pos>5&&x.d>0){const p=el('div','pr');p.style.width=Math.min(100,pos*1000/x.d*100)+'%';th.append(p);}
+  const tx=el('div','tx');tx.append(el('div','nm',x.n),el('div','sb',mb(x.s)));
+  r.append(th,tx);
+  r.onclick=()=>{list=items.map(y=>({name:y.n,id:y.id,size:y.s}));play(i);};
+  return r;
+}
+function renderLib(){
+  const box=$('lib');box.textContent='';
+  const n=np();
+  $('hback').hidden=!(view==='files'&&!$('hq').value);
+  $('htitle').textContent=view==='files'&&curFolder?folderName(curFolder):'Video Player';
+  if(!n){box.append(msgBox('Open this in the Android app to browse your videos.'));return;}
+  if(libPerm==='denied'){box.append(msgBox('Allow access to your videos and music so the app can show your folders.',[['Allow access',()=>n.scan()],['Open settings',()=>n.openSettings()]]));return;}
+  if(!libReady){box.append(msgBox('Looking for videos…'));return;}
+  const q=$('hq').value.trim().toLowerCase();
+  if(q){
+    const res=lib.filter(x=>x.n.toLowerCase().includes(q)).sort(natural);
+    if(!res.length)box.append(msgBox('No results'));
+    res.forEach((x,i)=>box.append(fileRow(x,res,i)));return;
+  }
+  if(!lib.length){box.append(msgBox('No videos or songs found on this phone.',[['Refresh',()=>n.scan()]]));return;}
+  if(view==='files'){
+    const items=lib.filter(x=>x.f===curFolder).sort(natural);
+    items.forEach((x,i)=>box.append(fileRow(x,items,i)));return;
+  }
+  const m=new Map();lib.forEach(x=>{if(!m.has(x.f))m.set(x.f,[]);m.get(x.f).push(x);});
+  [...m.keys()].sort((a,b)=>folderName(a).localeCompare(folderName(b),undefined,{sensitivity:'base'})).forEach(f=>{
+    const r=el('div','fr'),tx=el('div','tx');
+    tx.append(el('div','nm',folderName(f)),el('div','sb',m.get(f).length+' media file'+(m.get(f).length>1?'s':'')));
+    r.append(el('div','ic','📁'),tx);
+    r.onclick=()=>{view='files';curFolder=f;if(!inF){history.pushState({f:1},'');inF=true;}window.scrollTo(0,0);renderLib();};
+    box.append(r);
+  });
+}
+function showFolders(){view='folders';curFolder=null;renderLib();}
+$('hback').onclick=()=>{if(inF)history.back();else showFolders();};
+$('hsearch').onclick=()=>{const q=$('hq');q.hidden=!q.hidden;if(q.hidden){q.value='';renderLib();}else q.focus();};
+$('hq').addEventListener('input',renderLib);
+$('hrefresh').onclick=()=>{const n=np();if(n){libReady=false;renderLib();n.scan();}};
 </script>
 </body>
 </html>

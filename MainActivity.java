@@ -1,31 +1,48 @@
 package com.ruzaik.player;
 
 import android.app.PictureInPictureParams;
+import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.database.Cursor;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.util.Base64;
 import android.util.Rational;
+import android.util.Size;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
+import androidx.core.app.ActivityCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.List;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -36,7 +53,10 @@ import org.videolan.libvlc.util.VLCVideoLayout;
 
 public class MainActivity extends BridgeActivity {
   private static final int PICK = 77;
-  private final List<Uri> uris = new ArrayList<>();
+  private final List<Uri> uris = Collections.synchronizedList(new ArrayList<Uri>());
+  private final Map<String, Integer> uriIdx = new HashMap<>();
+  private final ExecutorService thumbPool = Executors.newSingleThreadExecutor();
+  private final Set<Integer> thumbBusy = Collections.newSetFromMap(new ConcurrentHashMap<Integer, Boolean>());
   private volatile String pendingJson = null;
   private volatile boolean isPlaying = false;
 
@@ -51,6 +71,15 @@ public class MainActivity extends BridgeActivity {
 
   /* ---------- functions the web page calls as NativePlayer.xxx() ---------- */
   private class NativeApi {
+    @JavascriptInterface public void scan() { runOnUiThread(() -> doScan()); }
+    @JavascriptInterface public void thumb(final int id) { makeThumb(id); }
+    @JavascriptInterface public void openSettings() {
+      runOnUiThread(() -> {
+        Intent i = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+        i.setData(Uri.parse("package:" + getPackageName()));
+        startActivity(i);
+      });
+    }
     @JavascriptInterface public String pending() { String s = pendingJson; pendingJson = null; return s == null ? "" : s; }
     @JavascriptInterface public void pick() { runOnUiThread(() -> pickFiles()); }
     @JavascriptInterface public String readText(int id) { return readTextFile(id); }
@@ -208,6 +237,96 @@ public class MainActivity extends BridgeActivity {
     } catch (Throwable e) { return "0|0|0|0|0|0||0"; }
   }
 
+  /* ---------- media library (folders list) ---------- */
+  private void push(final String js) {
+    runOnUiThread(() -> {
+      if (getBridge() != null && getBridge().getWebView() != null) getBridge().getWebView().evaluateJavascript(js, null);
+    });
+  }
+
+  private String[] perms() {
+    if (Build.VERSION.SDK_INT >= 33) return new String[]{"android.permission.READ_MEDIA_VIDEO", "android.permission.READ_MEDIA_AUDIO"};
+    return new String[]{"android.permission.READ_EXTERNAL_STORAGE"};
+  }
+
+  private boolean has(String p) { return checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED; }
+
+  private void doScan() {
+    final String[] p = perms();
+    if (!has(p[0])) { ActivityCompat.requestPermissions(this, p, 91); return; }
+    final boolean audioOk = p.length < 2 || has(p[1]);
+    new Thread(() -> {
+      try {
+        JSONArray out = new JSONArray();
+        queryInto(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "v", out);
+        if (audioOk) queryInto(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "a", out);
+        push("window.__library(" + out.toString() + ")");
+      } catch (Exception e) { push("window.__library([])"); }
+    }).start();
+  }
+
+  private void queryInto(Uri base, String type, JSONArray out) throws Exception {
+    String[] cols = {"_id", "_display_name", "_size", "duration", "_data", "date_modified"};
+    try (Cursor c = getContentResolver().query(base, cols, null, null, null)) {
+      if (c == null) return;
+      while (c.moveToNext()) {
+        String name = c.getString(1);
+        if (name == null) continue;
+        String path = c.getString(4);
+        int k = path == null ? -1 : path.lastIndexOf('/');
+        String folder = k > 0 ? path.substring(0, k) : "Other";
+        Uri u = ContentUris.withAppendedId(base, c.getLong(0));
+        int id;
+        synchronized (uris) {
+          Integer have = uriIdx.get(u.toString());
+          if (have == null) { have = uris.size(); uris.add(u); uriIdx.put(u.toString(), have); }
+          id = have;
+        }
+        out.put(new JSONObject().put("id", id).put("n", name).put("s", c.getLong(2)).put("d", c.getLong(3)).put("f", folder).put("t", type).put("m", c.getLong(5)));
+      }
+    }
+  }
+
+  private void makeThumb(final int id) {
+    if (!thumbBusy.add(id)) return;
+    thumbPool.execute(() -> {
+      try {
+        Uri u = uris.get(id);
+        File dir = new File(getCacheDir(), "th");
+        dir.mkdirs();
+        File f = new File(dir, "v" + ContentUris.parseId(u) + ".jpg");
+        byte[] data = null;
+        if (f.exists()) {
+          data = new byte[(int) f.length()];
+          try (FileInputStream fi = new FileInputStream(f)) {
+            int off = 0, n;
+            while (off < data.length && (n = fi.read(data, off, data.length - off)) > 0) off += n;
+          }
+        } else {
+          Bitmap bm;
+          if (Build.VERSION.SDK_INT >= 29) bm = getContentResolver().loadThumbnail(u, new Size(320, 180), null);
+          else bm = MediaStore.Video.Thumbnails.getThumbnail(getContentResolver(), ContentUris.parseId(u), MediaStore.Video.Thumbnails.MINI_KIND, null);
+          if (bm != null) {
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            bm.compress(Bitmap.CompressFormat.JPEG, 75, bo);
+            data = bo.toByteArray();
+            try (FileOutputStream fo = new FileOutputStream(f)) { fo.write(data); }
+          }
+        }
+        if (data != null) push("window.__thumb(" + id + ",'data:image/jpeg;base64," + Base64.encodeToString(data, Base64.NO_WRAP) + "')");
+      } catch (Exception e) { }
+      thumbBusy.remove(id);
+    });
+  }
+
+  @Override
+  public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+    super.onRequestPermissionsResult(code, permissions, results);
+    if (code != 91) return;
+    if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) doScan();
+    else push("window.__perm&&window.__perm('denied')");
+  }
+
   /* ---------- file picking ---------- */
   private void pickFiles() {
     Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -228,8 +347,8 @@ public class MainActivity extends BridgeActivity {
     try {
       JSONArray arr = new JSONArray();
       for (Uri u : picked) {
-        int id = uris.size();
-        uris.add(u);
+        int id;
+        synchronized (uris) { id = uris.size(); uris.add(u); }
         arr.put(new JSONObject().put("id", id).put("name", displayName(u)).put("size", sizeOf(u)));
       }
       final String js = "window.__picked&&window.__picked(" + arr.toString() + ")";
@@ -341,8 +460,8 @@ public class MainActivity extends BridgeActivity {
     if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getData() == null) return;
     try {
       Uri uri = intent.getData();
-      int id = uris.size();
-      uris.add(uri);
+      int id;
+      synchronized (uris) { id = uris.size(); uris.add(uri); }
       pendingJson = new JSONObject().put("id", id).put("name", displayName(uri)).put("size", sizeOf(uri)).toString();
       runOnUiThread(() -> {
         if (getBridge() != null && getBridge().getWebView() != null)
