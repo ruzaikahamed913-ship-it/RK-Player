@@ -218,7 +218,7 @@ public class MainActivity extends BridgeActivity {
   }
 
   @Override
-  protected void onActivityResult(int req, int res, Intent data) {
+  public void onActivityResult(int req, int res, Intent data) {
     super.onActivityResult(req, res, data);
     if (req != PICK || res != RESULT_OK || data == null) return;
     List<Uri> picked = new ArrayList<>();
@@ -293,7 +293,7 @@ public class MainActivity extends BridgeActivity {
   }
 
   @Override
-  protected void onUserLeaveHint() {
+  public void onUserLeaveHint() {
     super.onUserLeaveHint();
     if (isPlaying) enterPip();
   }
@@ -308,14 +308,14 @@ public class MainActivity extends BridgeActivity {
   }
 
   @Override
-  protected void onStop() {
+  public void onStop() {
     super.onStop();
     boolean pip = Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode();
     if (mp != null && !pip) { try { mp.pause(); } catch (Throwable e) { } }
   }
 
   @Override
-  protected void onDestroy() {
+  public void onDestroy() {
     try {
       if (mp != null) { mp.stop(); mp.detachViews(); mp.release(); }
       if (libVLC != null) libVLC.release();
@@ -331,7 +331,7 @@ public class MainActivity extends BridgeActivity {
   }
 
   @Override
-  protected void onNewIntent(Intent intent) {
+  public void onNewIntent(Intent intent) {
     super.onNewIntent(intent);
     handle(intent);
   }
