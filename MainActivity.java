@@ -68,7 +68,7 @@ public class MainActivity extends BridgeActivity {
     @JavascriptInterface public void setTrack(String kind, int id) { chooseTrack(kind, id); }
     @JavascriptInterface public String state() { return stateString(); }
 
-    @JavascriptInterface public void immersive(final boolean on) { runOnUiThread(() -> setImmersive(on)); }
+    @JavascriptInterface public void immersive(final boolean on) { runOnUiThread(() -> applyImmersive(on)); }
     @JavascriptInterface public void orientation(final String m) {
       runOnUiThread(() -> {
         int o = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
@@ -273,7 +273,7 @@ public class MainActivity extends BridgeActivity {
   }
 
   /* ---------- window helpers ---------- */
-  private void setImmersive(boolean on) {
+  private void applyImmersive(boolean on) {
     WindowCompat.setDecorFitsSystemWindows(getWindow(), !on);
     WindowInsetsControllerCompat c = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
     if (c == null) return;
