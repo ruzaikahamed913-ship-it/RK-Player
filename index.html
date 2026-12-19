@@ -1,0 +1,330 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Video Player</title>
+<meta name="claude:search" content="An ad-free video player in the style of MX Player. Play video and audio files from your device with swipe gestures for brightness, volume and seeking, double-tap skip, playback speed, subtitles (SRT, VTT, ASS), playlist, resume, aspect ratio, pinch zoom, screen lock and picture-in-picture. Files stay on your device.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<style>
+:root{--acc:#f97316;--fg:#f2f2f2;--mut:#9a9aa3;--bd:#2a2a30;--card:#17171b}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+html,body{margin:0;height:100%;background:transparent;color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+button{font:inherit;color:inherit;cursor:pointer}
+#home{background:#000;height:100%;overflow:auto;padding:calc(28px + env(safe-area-inset-top,0px)) 20px calc(28px + env(safe-area-inset-bottom,0px));max-width:520px;margin:0 auto}
+#home h1{font-size:26px;margin:8px 0 4px}
+#home p{color:var(--mut);line-height:1.5;margin:6px 0 18px}
+.big{display:block;width:100%;text-align:center;background:var(--acc);color:#fff;border:0;border-radius:14px;padding:16px;font-size:17px;font-weight:600;margin:10px 0}
+.big.alt{background:var(--card);border:1px solid var(--bd);color:var(--fg);font-weight:500}
+#home input[type=file]{display:none}
+#urlrow{display:flex;gap:8px;margin:8px 0}
+#url{flex:1;min-width:0;background:var(--card);border:1px solid var(--bd);color:var(--fg);border-radius:10px;padding:12px;font:inherit;font-size:15px}
+#urlgo{background:var(--acc);border:0;color:#fff;border-radius:10px;padding:0 16px;font-weight:600}
+.feat{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px 16px;margin-top:18px;font-size:14px;color:var(--mut);line-height:1.6}
+.feat b{color:var(--fg)}
+#toast{position:fixed;left:50%;bottom:calc(30px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:#222;color:#fff;padding:10px 16px;border-radius:20px;font-size:14px;z-index:50;max-width:90%}
+#player{position:fixed;inset:0;background:transparent;touch-action:none;user-select:none;-webkit-user-select:none}
+#sub{position:absolute;left:6%;right:6%;bottom:11%;text-align:center;font-size:20px;line-height:1.3;color:#fff;text-shadow:0 0 4px #000,0 0 4px #000,1px 1px 2px #000;white-space:pre-line;pointer-events:none}
+#ui{position:absolute;inset:0;display:flex;flex-direction:column;justify-content:space-between;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);background:linear-gradient(#000a,#0000 22%,#0000 70%,#000c);transition:opacity .2s}
+#ui.hide{opacity:0;pointer-events:none}
+.top,.mid,.bot,.row2{display:flex;align-items:center}
+.top{padding:6px 8px;gap:2px}
+#title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:15px;padding:0 6px}
+#vinfo{font-size:12px;color:var(--mut);padding-right:4px}
+.ib{background:none;border:0;color:#fff;font-size:21px;padding:10px 11px;border-radius:10px;line-height:1}
+.mid{justify-content:center;gap:18px}
+.mid .ib{font-size:26px}
+.mid .pp{font-size:40px;background:#0007;border-radius:50%;width:76px;height:76px;padding:0}
+.bot{flex-direction:column;align-items:stretch;padding:0 12px 8px;gap:2px}
+.seekrow{display:flex;align-items:center;gap:10px;font-size:13px}
+#seek{flex:1;accent-color:var(--acc);height:28px;margin:0}
+.row2{justify-content:space-between}
+.row2 .ib{font-size:15px;padding:8px 10px}
+#hud{position:absolute;left:50%;top:18%;transform:translateX(-50%);background:#000b;color:#fff;font-size:20px;padding:10px 20px;border-radius:12px;pointer-events:none;white-space:nowrap}
+#unlock{position:absolute;left:50%;bottom:16%;transform:translateX(-50%);background:#000b;border:1px solid #fff4;color:#fff;font-size:18px;padding:12px 22px;border-radius:30px}
+#spin{position:absolute;left:50%;top:50%;width:46px;height:46px;margin:-23px;border:4px solid #fff3;border-top-color:var(--acc);border-radius:50%;animation:sp 0.9s linear infinite;pointer-events:none}
+@keyframes sp{to{transform:rotate(360deg)}}
+#err{position:absolute;left:8%;right:8%;top:38%;background:#000c;border:1px solid var(--bd);border-radius:12px;padding:14px;text-align:center;font-size:14px;line-height:1.5}
+#sheet{position:absolute;inset:0;background:#0007;display:flex;align-items:flex-end;z-index:5}
+.sh{width:100%;max-height:70%;overflow:auto;background:#17171b;border-radius:16px 16px 0 0;padding:12px 14px calc(14px + env(safe-area-inset-bottom,0px))}
+.shh{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-weight:600}
+.chip{display:inline-block;background:#26262c;border:1px solid var(--bd);color:#fff;border-radius:20px;padding:9px 15px;margin:4px 6px 4px 0;font-size:14px}
+.chip.on{background:var(--acc);border-color:var(--acc)}
+.oi{display:block;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--bd);padding:12px 6px;font-size:14px;color:#ddd}
+.oi.on{color:var(--acc);font-weight:600}
+.step{display:flex;align-items:center;gap:10px;margin:8px 0;font-size:14px}
+.step span.v{min-width:64px;text-align:center;color:var(--mut)}
+body.pip #ui,body.pip #hud,body.pip #sub,body.pip #unlock{display:none}
+</style>
+</head>
+<body>
+<div id="home">
+  <h1>Video Player</h1>
+  <p>Fast, simple and ad-free. Your videos never leave your phone.</p>
+  <button class="big" id="openb">▶ Open videos</button>
+  <button class="big alt" id="urlb">🌐 Play from link</button>
+  <div id="urlrow" hidden><input id="url" placeholder="https://…/video.mp4" inputmode="url"><button id="urlgo">Play</button></div>
+  <div class="feat"><b>Tips</b><br>• Select several videos to make a playlist.<br>• Select a subtitle file (.srt, .vtt, .ass) together with the video and it loads automatically.<br>• Or just tap a video in your gallery or file manager and choose this app.<br>• Plays almost everything: MKV, AVI, FLV, MP4, MOV, WebM, HEVC, AC3, DTS, MP3 and more. Embedded audio tracks and subtitles can be switched too.</div>
+</div>
+
+<div id="player" hidden>
+  <div id="sub"></div>
+  <div id="ui">
+    <div class="top">
+      <button class="ib" id="back">←</button><div id="title"></div><span id="vinfo"></span>
+      <button class="ib" id="bpip" title="Picture in picture">⧉</button>
+      <button class="ib" id="brot" title="Rotation">⟳</button>
+      <button class="ib" id="basp" title="Aspect ratio">⤢</button>
+      <button class="ib" id="blist" title="Playlist">☰</button>
+    </div>
+    <div class="mid">
+      <button class="ib" id="prev">⏮</button><button class="ib" id="rw">⟲</button>
+      <button class="ib pp" id="pp">▶</button>
+      <button class="ib" id="fw">⟳</button><button class="ib" id="next">⏭</button>
+    </div>
+    <div class="bot">
+      <div class="seekrow"><span id="cur">0:00</span><input id="seek" type="range" min="0" max="1000" value="0"><span id="dur">0:00</span></div>
+      <div class="row2">
+        <button class="ib" id="bsp">1x</button><button class="ib" id="bloop">🔁 Off</button>
+        <button class="ib" id="baud" title="Audio track">🎧</button><button class="ib" id="bsub">CC</button><button class="ib" id="bmute">🔊</button><button class="ib" id="block">🔒</button>
+      </div>
+    </div>
+  </div>
+  <div id="hud" hidden></div>
+  <button id="unlock" hidden>🔓 Unlock</button>
+  <div id="spin" hidden></div>
+  <div id="err" hidden></div>
+  <div id="sheet" hidden><div class="sh"><div class="shh"><span id="sh-t"></span><button class="ib" id="sh-x">✕</button></div><div id="sh-b"></div></div></div>
+</div>
+<div id="toast" hidden></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const P=$('player'),np=()=>window.NativePlayer||null;
+const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
+let list=[],idx=-1,cues=[],subOn=true,subSize=20,subDelay=0,loopMode=0,aspect=0,locked=false,uiT=0,orient='auto',speed=1,inP=false,seekDrag=false,lastSave=0,brLevel=-1,inPip=false,muted=false,pickSub=false,metaDone=false,endDone=false;
+let S={t:0,len:0,pl:false,w:0,h:0,end:false,err:'',buf:false};
+const ASPECT=['Fit','Crop to fill','Stretch','16:9','4:3','100%'];
+const ORIENT=[['Auto','auto'],['Landscape','landscape'],['Portrait','portrait'],['Free rotate','free']];
+const base=n=>n.replace(/\.[^.]+$/,'').toLowerCase();
+const key=it=>'vp:'+it.name+'|'+(it.size||0);
+function fmt(s){if(!isFinite(s))return'0:00';s=Math.max(0,Math.floor(s));const h=Math.floor(s/3600),m=Math.floor(s%3600/60),x=s%60;return(h?h+':'+String(m).padStart(2,'0'):m)+':'+String(x).padStart(2,'0');}
+function toast(t){const e=$('toast');e.textContent=t;e.hidden=false;clearTimeout(e._t);e._t=setTimeout(()=>e.hidden=true,2600);}
+let hudT=0;function hud(t){const h=$('hud');h.textContent=t;h.hidden=false;clearTimeout(hudT);hudT=setTimeout(()=>h.hidden=true,900);}
+function show(w){$('home').hidden=w!=='home';P.hidden=w!=='player';}
+
+/* ---------- opening ---------- */
+const isSub=n=>/\.(srt|vtt|ass|ssa)$/i.test(n);
+$('openb').onclick=()=>{const n=np();if(!n){toast('This works in the Android app');return;}pickSub=false;n.pick();};
+window.__picked=arr=>{
+  const subs=arr.filter(f=>isSub(f.name));
+  if(pickSub){pickSub=false;if(subs[0])loadSubFrom(subs[0]);else toast('Choose a .srt, .vtt or .ass file');return;}
+  const vids=arr.filter(f=>!isSub(f.name)).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true}));
+  if(!vids.length){toast('Choose at least one video file');return;}
+  list=vids.map(f=>({name:f.name,id:f.id,size:f.size,sub:subs.find(s=>base(s.name)===base(f.name))||(vids.length===1&&subs.length===1?subs[0]:null)}));
+  play(0);
+};
+$('urlb').onclick=()=>{$('urlrow').hidden=!$('urlrow').hidden;if(!$('urlrow').hidden)$('url').focus();};
+$('urlgo').onclick=()=>{const u=$('url').value.trim();if(!/^(https?|rtsp|rtmp):\/\//i.test(u)){toast('Enter a full link, like https://…');return;}
+  let nm='Stream';try{nm=decodeURIComponent(u.split('?')[0].split('/').pop())||'Stream';}catch(e){}
+  list=[{name:nm,url:u}];play(0);};
+function checkNative(){
+  try{const n=np();if(!n)return;const s=n.pending();if(!s)return;const o=JSON.parse(s);
+    list=[{name:o.name,id:o.id,size:o.size||0}];play(0);}catch(e){}
+}
+window.__checkNative=checkNative;addEventListener('load',checkNative);
+
+function enterState(){if(!inP){history.pushState({p:1},'');inP=true;}}
+addEventListener('popstate',()=>{if(inP){inP=false;exitPlayer();}});
+function play(i){
+  const it=list[i],n=np();if(!it||!n)return;
+  if(idx>=0)saveNow();
+  idx=i;metaDone=false;endDone=false;S={t:0,len:0,pl:false,w:0,h:0,end:false,err:'',buf:false};
+  show('player');enterState();document.body.classList.add('playing');
+  $('title').textContent=it.name;$('err').hidden=true;$('spin').hidden=false;$('vinfo').textContent='';
+  cues=[];renderSub();
+  n.immersive(true);
+  if(it.url)n.openUrl(it.url);else n.open(it.id);
+  n.setRate(speed);n.setScale(aspect);n.mute(muted);
+  if(it.sub)loadSubFrom(it.sub);
+  showUI(true);
+}
+function exitPlayer(){
+  saveNow();const n=np();
+  if(n){n.stop();n.immersive(false);n.orientation('auto');n.keepOn(false);n.setBrightness(-1);}
+  cues=[];renderSub();idx=-1;$('sheet').hidden=true;locked=false;$('unlock').hidden=true;brLevel=-1;
+  document.body.classList.remove('playing');show('home');
+}
+function saveNow(){const it=list[idx];if(it&&S.len>0){try{localStorage.setItem(key(it),S.end?0:S.t/1000);}catch(e){}}}
+
+/* ---------- state polling (position, play/pause, errors) ---------- */
+function poll(){
+  const n=np();if(!n||P.hidden||idx<0)return;
+  const a=n.state().split('|'),prev=S.pl;
+  S={t:+a[0]||0,len:+a[1]||0,pl:a[2]==='1',w:+a[3]||0,h:+a[4]||0,end:a[5]==='1',err:a[6]||'',buf:a[7]==='1'};
+  $('pp').textContent=S.pl?'❚❚':'▶';
+  if(S.pl!==prev){n.keepOn(S.pl);showUI(true);if(!S.pl)saveNow();}
+  $('spin').hidden=!(S.buf||(S.len===0&&!S.err));
+  if(!seekDrag){$('seek').value=S.len?S.t/S.len*1000:0;$('cur').textContent=fmt(S.t/1000);}
+  $('dur').textContent=fmt(S.len/1000);
+  if(S.len>0&&!metaDone){
+    metaDone=true;const it=list[idx];
+    $('vinfo').textContent=S.w?S.w+'×'+S.h:'♪';
+    const t=it?(+localStorage.getItem(key(it))||0):0;
+    if(t>5&&t<S.len/1000-5){n.seek(t*1000);hud('Resumed at '+fmt(t));}
+    applyOrient();
+  }
+  if(S.w&&!$('vinfo').textContent.includes('×'))$('vinfo').textContent=S.w+'×'+S.h;
+  if(S.err){const e=$('err');e.hidden=false;e.textContent=S.err;showUI(true);}
+  if(S.end&&!endDone){endDone=true;onEnded();}
+  if(Date.now()-lastSave>5000){lastSave=Date.now();saveNow();}
+  renderSub();
+}
+setInterval(poll,150);
+function onEnded(){
+  const n=np();
+  if(loopMode===1){n.seek(0);n.play();endDone=false;return;}
+  if(idx<list.length-1)play(idx+1);else if(loopMode===2)play(0);else showUI(true);
+}
+function applyOrient(){
+  const n=np();if(!n)return;
+  let m=orient;if(m==='auto')m=(S.w&&S.w<S.h)?'portrait':'landscape';
+  n.orientation(m==='free'?'auto':m);
+}
+window.__pip=on=>{inPip=on;document.body.classList.toggle('pip',on);};
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden)setTimeout(()=>{const n=np();if(n&&document.hidden&&!inPip&&S.pl)n.pause();},700);
+});
+
+/* ---------- controls ---------- */
+function showUI(on){
+  if(locked)on=false;
+  $('ui').classList.toggle('hide',!on);clearTimeout(uiT);
+  if(on&&S.pl&&$('sheet').hidden)uiT=setTimeout(()=>showUI(false),3500);
+}
+const toggleUI=()=>showUI($('ui').classList.contains('hide'));
+const togglePlay=()=>{const n=np();if(n)n.playPause();};
+function skip(s){const n=np();if(!n)return;n.seek(clamp(S.t+s*1000,0,S.len||1e12));hud((s>0?'+':'')+s+'s');}
+$('pp').onclick=togglePlay;$('rw').onclick=()=>skip(-10);$('fw').onclick=()=>skip(10);
+$('prev').onclick=()=>{if(S.t>5000||idx===0)np().seek(0);else play(idx-1);};
+$('next').onclick=()=>{if(idx<list.length-1)play(idx+1);else if(loopMode===2)play(0);};
+$('back').onclick=()=>{if(inP)history.back();else exitPlayer();};
+$('bpip').onclick=()=>{const n=np();n?n.pip():toast('Picture-in-picture works in the Android app');};
+$('brot').onclick=()=>{const k=(ORIENT.findIndex(o=>o[1]===orient)+1)%ORIENT.length;orient=ORIENT[k][1];applyOrient();hud('Rotation: '+ORIENT[k][0]);};
+$('basp').onclick=()=>{aspect=(aspect+1)%ASPECT.length;np().setScale(aspect);hud(ASPECT[aspect]);};
+$('bloop').onclick=()=>{loopMode=(loopMode+1)%3;$('bloop').textContent=['🔁 Off','🔂 One','🔁 All'][loopMode];};
+$('bmute').onclick=()=>{muted=!muted;np().mute(muted);$('bmute').textContent=muted?'🔇':'🔊';};
+let unT=0;
+$('block').onclick=()=>{locked=true;showUI(false);$('unlock').hidden=false;clearTimeout(unT);unT=setTimeout(()=>$('unlock').hidden=true,2500);hud('Screen locked');};
+$('unlock').onclick=()=>{locked=false;$('unlock').hidden=true;showUI(true);};
+const sk=$('seek');
+sk.addEventListener('input',()=>{seekDrag=true;if(S.len)$('cur').textContent=fmt(sk.value/1000*S.len/1000);});
+sk.addEventListener('change',()=>{if(S.len)np().seek(sk.value/1000*S.len);seekDrag=false;});
+
+/* ---------- bottom sheets ---------- */
+function sheet(title,fill){const b=$('sh-b');$('sh-t').textContent=title;b.textContent='';fill(b);$('sheet').hidden=false;showUI(true);clearTimeout(uiT);}
+$('sheet').addEventListener('click',e=>{if(e.target.id==='sheet'||e.target.id==='sh-x'){$('sheet').hidden=true;showUI(true);}});
+function chip(t,fn,on){const b=document.createElement('button');b.className='chip'+(on?' on':'');b.textContent=t;b.onclick=fn;return b;}
+function stepper(label,val,minus,plus){
+  const d=document.createElement('div');d.className='step';
+  const l=document.createElement('span');l.textContent=label;const m=chip('−',minus),p=chip('+',plus),x=document.createElement('span');x.className='v';x.textContent=val;
+  d.append(l,m,x,p);return d;
+}
+$('bsp').onclick=()=>sheet('Playback speed',b=>{
+  [0.25,0.5,0.75,1,1.25,1.5,2,3].forEach(s=>b.append(chip(s+'x',()=>{speed=s;np().setRate(s);$('bsp').textContent=s+'x';$('sheet').hidden=true;showUI(true);},s===speed)));
+});
+$('blist').onclick=()=>sheet('Playlist ('+list.length+')',b=>{
+  list.forEach((it,i)=>{const o=document.createElement('button');o.className='oi'+(i===idx?' on':'');o.textContent=(i+1)+'. '+it.name;o.onclick=()=>{$('sheet').hidden=true;play(i);};b.append(o);});
+});
+function trackList(kind){try{return JSON.parse(np().tracks(kind));}catch(e){return[];}}
+$('baud').onclick=()=>sheet('Audio track',b=>{
+  const t=trackList('audio');
+  if(!t.length)b.textContent='No audio tracks found yet.';
+  t.forEach(x=>b.append(chip(x.name,()=>{np().setTrack('audio',x.id);$('sheet').hidden=true;showUI(true);},x.cur)));
+});
+function subSheet(){sheet('Subtitles',b=>{
+  const emb=trackList('spu');
+  if(emb.length){
+    const l=document.createElement('div');l.textContent='Built-in subtitles';l.style.cssText='color:#9a9aa3;font-size:13px;margin:4px 0';b.append(l);
+    emb.forEach(x=>b.append(chip(x.name,()=>{np().setTrack('spu',x.id);subSheet();},x.cur)));
+    const l2=document.createElement('div');l2.textContent='Subtitle file';l2.style.cssText='color:#9a9aa3;font-size:13px;margin:10px 0 4px';b.append(l2);
+  }
+  b.append(chip(subOn?'File subtitles: ON':'File subtitles: OFF',()=>{subOn=!subOn;renderSub();subSheet();},subOn));
+  b.append(chip('Load subtitle file…',()=>{pickSub=true;$('sheet').hidden=true;np().pick();}));
+  b.append(stepper('Size',subSize+'px',()=>{subSize=Math.max(10,subSize-2);styleSub();subSheet();},()=>{subSize=Math.min(48,subSize+2);styleSub();subSheet();}));
+  b.append(stepper('Delay',(subDelay>0?'+':'')+subDelay.toFixed(1)+'s',()=>{subDelay=Math.round((subDelay-0.5)*10)/10;subSheet();},()=>{subDelay=Math.round((subDelay+0.5)*10)/10;subSheet();}));
+});}
+$('bsub').onclick=subSheet;
+function styleSub(){$('sub').style.fontSize=subSize+'px';}
+
+/* ---------- subtitle files (SRT / VTT / ASS) ---------- */
+function tsec(s){const m=s.trim().replace(',','.').split(':').map(parseFloat);return m.length===3?m[0]*3600+m[1]*60+m[2]:m[0]*60+m[1];}
+function parseSub(txt,name){
+  const out=[];txt=txt.replace(/\r/g,'').replace(/^\uFEFF/,'');
+  if(/\.(ass|ssa)$/i.test(name)){
+    txt.split('\n').forEach(l=>{if(l.startsWith('Dialogue:')){const p=l.slice(9).split(',');
+      out.push({s:tsec(p[1]),e:tsec(p[2]),t:p.slice(9).join(',').replace(/\{[^}]*\}/g,'').replace(/\\N/gi,'\n')});}});
+  }else{
+    txt.split(/\n\n+/).forEach(b=>{const L=b.split('\n'),i=L.findIndex(x=>x.includes('-->'));if(i<0)return;
+      const ab=L[i].split('-->');
+      out.push({s:tsec(ab[0]),e:tsec(ab[1].trim().split(' ')[0]),t:L.slice(i+1).join('\n').replace(/<[^>]+>/g,'').replace(/\{[^}]*\}/g,'')});});
+  }
+  return out.filter(c=>isFinite(c.s)&&isFinite(c.e)).sort((a,b)=>a.s-b.s);
+}
+function loadSubFrom(f){
+  try{cues=parseSub(np().readText(f.id),f.name);hud(cues.length?'Subtitles loaded':'No subtitles found in file');}
+  catch(e){hud('Could not read subtitle file');}
+}
+function renderSub(){
+  const el=$('sub');
+  if(!subOn||!cues.length){if(el.textContent)el.textContent='';return;}
+  const t=S.t/1000-subDelay;let c=null;
+  for(let i=0;i<cues.length;i++){const q=cues[i];if(q.s>t)break;if(t<=q.e){c=q;break;}}
+  const txt=c?c.t:'';if(el.textContent!==txt)el.textContent=txt;
+}
+
+/* ---------- gestures: swipe, double tap, pinch ---------- */
+const dist=t=>Math.hypot(t[0].clientX-t[1].clientX,t[0].clientY-t[1].clientY);
+function getVol(){const n=np();return n?n.getVolume()/Math.max(1,n.maxVolume()):1;}
+function setVol(f){const n=np();if(n)n.setVolume(Math.round(f*n.maxVolume()));}
+function getBr(){const n=np();return n?n.getBrightness():0.5;}
+function setBr(f){brLevel=f;const n=np();if(n)n.setBrightness(f);}
+let g=null,lastTap=0,tapT=0,pinch=null;
+P.addEventListener('touchstart',e=>{
+  if(e.target.closest('button,input,#sheet'))return;
+  if(locked)return;
+  if(e.touches.length===2){pinch={d:dist(e.touches),r:1};g=null;return;}
+  if(e.touches.length!==1)return;
+  const t=e.touches[0];
+  g={x:t.clientX,y:t.clientY,w:P.clientWidth,h:P.clientHeight,mode:'',vol:getVol(),br:getBr(),pos:S.t,target:null};
+},{passive:true});
+P.addEventListener('touchmove',e=>{
+  if(pinch&&e.touches.length===2){pinch.r=dist(e.touches)/pinch.d;hud(pinch.r>1.2?'Release to fill screen':pinch.r<0.8?'Release to fit screen':'Pinch');e.preventDefault();return;}
+  if(!g)return;
+  const t=e.touches[0],dx=t.clientX-g.x,dy=t.clientY-g.y;
+  if(!g.mode){if(Math.abs(dx)<14&&Math.abs(dy)<14)return;g.mode=Math.abs(dx)>Math.abs(dy)?'seek':(g.x<g.w/2?'bri':'vol');}
+  e.preventDefault();
+  if(g.mode==='seek'&&S.len>0){
+    g.target=clamp(g.pos+dx/g.w*90000,0,S.len);
+    const d=(g.target-g.pos)/1000;hud(fmt(g.target/1000)+'  ('+(d>=0?'+':'−')+Math.abs(Math.round(d))+'s)');
+  }else if(g.mode==='bri'){const f=clamp(g.br-dy/(g.h*0.8),0.02,1);setBr(f);hud('☀ '+Math.round(f*100)+'%');}
+  else if(g.mode==='vol'){const f=clamp(g.vol-dy/(g.h*0.8),0,1);setVol(f);hud('🔊 '+Math.round(f*100)+'%');}
+},{passive:false});
+P.addEventListener('touchend',e=>{
+  if(pinch){
+    if(e.touches.length<2){const r=pinch.r;pinch=null;
+      if(r>1.2){aspect=1;np().setScale(1);hud(ASPECT[1]);}else if(r<0.8){aspect=0;np().setScale(0);hud(ASPECT[0]);}}
+    return;
+  }
+  if(locked){if(!e.target.closest('#unlock')){$('unlock').hidden=false;clearTimeout(unT);unT=setTimeout(()=>$('unlock').hidden=true,2500);}return;}
+  if(!g)return;const gg=g;g=null;
+  if(gg.mode==='seek'){if(gg.target!=null)np().seek(gg.target);return;}
+  if(gg.mode)return;
+  const now=Date.now(),x=gg.x/gg.w;
+  if(now-lastTap<300){clearTimeout(tapT);lastTap=0;if(x<.33)skip(-10);else if(x>.67)skip(10);else togglePlay();}
+  else{lastTap=now;tapT=setTimeout(toggleUI,300);}
+});
+</script>
+</body>
+</html>
