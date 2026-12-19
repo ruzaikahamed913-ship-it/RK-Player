@@ -34,6 +34,25 @@ if 'libvlc' not in g:
 open(gp, 'w', encoding='utf-8').write(g)
 print('vlc dependency added')
 
+# ---------- use Google's mirror of Maven Central (avoids "429 Too Many Requests") ----------
+init = """def MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
+def swap = { repos ->
+  repos.configureEach { repo ->
+    if (repo instanceof MavenArtifactRepository && repo.url.toString().startsWith("https://repo.maven.apache.org/maven2")) {
+      repo.url = MIRROR
+    }
+  }
+}
+allprojects {
+  swap(buildscript.repositories)
+  swap(repositories)
+}
+"""
+d = os.path.expanduser('~/.gradle/init.d')
+os.makedirs(d, exist_ok=True)
+open(os.path.join(d, 'mirror.gradle'), 'w').write(init)
+print('maven mirror enabled')
+
 # ---------- 2. app icon: orange play button on dark background ----------
 def glyph(u, v):
     O = (249, 115, 22, 255); W = (255, 255, 255, 255)
