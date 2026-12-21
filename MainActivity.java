@@ -1,9 +1,11 @@
 package com.ruzaik.player;
 
 import android.app.PictureInPictureParams;
+import android.content.BroadcastReceiver;
 import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
@@ -25,6 +27,7 @@ import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -68,10 +71,46 @@ public class MainActivity extends BridgeActivity {
   private volatile String error = null;
   private int vw = 0, vh = 0;
   private float rate = 1f;
+  private boolean muted = false;
+  private volatile boolean autoPip = true, bgPlay = false, pauseNoisy = true;
+  private volatile String decoder = "auto", audioLang = "", subLang = "";
+  private volatile int boost = 100;
+  private volatile long audioDelay = 0;
+
+  private final BroadcastReceiver noisy = new BroadcastReceiver() {
+    @Override public void onReceive(Context c, Intent i) {
+      if (pauseNoisy && mp != null) { try { mp.pause(); } catch (Throwable e) { } }
+    }
+  };
 
   /* ---------- functions the web page calls as NativePlayer.xxx() ---------- */
   private class NativeApi {
     @JavascriptInterface public void scan() { runOnUiThread(() -> doScan()); }
+    @JavascriptInterface public void setConfig(String json) {
+      try {
+        JSONObject o = new JSONObject(json);
+        autoPip = o.optBoolean("autoPip", true);
+        bgPlay = o.optBoolean("bgPlay", false);
+        pauseNoisy = o.optBoolean("pauseNoisy", true);
+        decoder = o.optString("decoder", "auto");
+        boost = o.optInt("boost", 100);
+        audioDelay = o.optLong("audioDelay", 0);
+        audioLang = o.optString("audioLang", "");
+        subLang = o.optString("subLang", "");
+        runOnUiThread(() -> applyAudioCfg());
+      } catch (Exception e) { }
+    }
+    @JavascriptInterface public void setZoom(final float z, final float x, final float y) {
+      runOnUiThread(() -> {
+        if (vlcLayout == null) return;
+        vlcLayout.setScaleX(z); vlcLayout.setScaleY(z);
+        vlcLayout.setTranslationX(x); vlcLayout.setTranslationY(y);
+      });
+    }
+    @JavascriptInterface public void clearThumbs() {
+      File[] fs = new File(getCacheDir(), "th").listFiles();
+      if (fs != null) for (File f : fs) f.delete();
+    }
     @JavascriptInterface public void thumb(final int id) { makeThumb(id); }
     @JavascriptInterface public void openSettings() {
       runOnUiThread(() -> {
@@ -91,7 +130,7 @@ public class MainActivity extends BridgeActivity {
     @JavascriptInterface public void stop() { try { if (mp != null) mp.stop(); isPlaying = false; } catch (Throwable e) { } }
     @JavascriptInterface public void seek(long ms) { try { if (mp != null) { mp.setTime(Math.max(0, ms)); ended = false; } } catch (Throwable e) { } }
     @JavascriptInterface public void setRate(float r) { rate = r; try { if (mp != null) mp.setRate(r); } catch (Throwable e) { } }
-    @JavascriptInterface public void mute(boolean m) { try { if (mp != null) mp.setVolume(m ? 0 : 100); } catch (Throwable e) { } }
+    @JavascriptInterface public void mute(boolean m) { muted = m; try { if (mp != null) mp.setVolume(m ? 0 : boost); } catch (Throwable e) { } }
     @JavascriptInterface public void setScale(int n) { applyScale(n); }
     @JavascriptInterface public String tracks(String kind) { return listTracks(kind); }
     @JavascriptInterface public void setTrack(String kind, int id) { chooseTrack(kind, id); }
@@ -138,7 +177,10 @@ public class MainActivity extends BridgeActivity {
   /* ---------- VLC engine ---------- */
   private void ensurePlayer() throws Exception {
     if (mp != null) return;
-    libVLC = new LibVLC(this, new ArrayList<String>());
+    ArrayList<String> opts = new ArrayList<>();
+    if (audioLang != null && !audioLang.isEmpty()) opts.add("--audio-language=" + audioLang);
+    if (subLang != null && !subLang.isEmpty()) opts.add("--sub-language=" + subLang);
+    libVLC = new LibVLC(this, opts);
     mp = new MediaPlayer(libVLC);
     vlcLayout = new VLCVideoLayout(this);
     vlcLayout.setBackgroundColor(Color.BLACK);
@@ -155,7 +197,7 @@ public class MainActivity extends BridgeActivity {
     mp.setEventListener(new MediaPlayer.EventListener() {
       @Override public void onEvent(MediaPlayer.Event e) {
         switch (e.type) {
-          case MediaPlayer.Event.Playing: ended = false; buffering = false; break;
+          case MediaPlayer.Event.Playing: ended = false; buffering = false; applyAudioCfg(); break;
           case MediaPlayer.Event.EndReached: ended = true; break;
           case MediaPlayer.Event.EncounteredError: error = "This file could not be played."; break;
           case MediaPlayer.Event.Buffering: buffering = e.getBuffering() < 100f; break;
@@ -167,7 +209,7 @@ public class MainActivity extends BridgeActivity {
 
   private void startMedia(Media m) {
     ended = false; buffering = false; error = null; vw = 0; vh = 0;
-    m.setHWDecoderEnabled(true, false);
+    m.setHWDecoderEnabled(!"sw".equals(decoder), "hwplus".equals(decoder));
     mp.setMedia(m);
     m.release();
     mp.play();
@@ -189,6 +231,22 @@ public class MainActivity extends BridgeActivity {
       ensurePlayer();
       startMedia(new Media(libVLC, Uri.parse(url)));
     } catch (Throwable e) { error = "Could not open this link."; }
+  }
+
+  private void applyAudioCfg() {
+    if (mp == null) return;
+    try { if (!muted) mp.setVolume(boost); } catch (Throwable e) { }
+    try { MediaPlayer.class.getMethod("setAudioDelay", long.class).invoke(mp, audioDelay * 1000L); } catch (Throwable e) { }
+  }
+
+  /* Back button: ask the page first (player -> folder list -> folders), exit only from the top screen */
+  @Override
+  public void onBackPressed() {
+    WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+    if (wv == null) { finish(); return; }
+    wv.evaluateJavascript("window.__back?window.__back():false", v -> {
+      if (!"true".equals(v)) finish();
+    });
   }
 
   private void applyScale(int n) {
@@ -414,7 +472,7 @@ public class MainActivity extends BridgeActivity {
   @Override
   public void onUserLeaveHint() {
     super.onUserLeaveHint();
-    if (isPlaying) enterPip();
+    if (isPlaying && autoPip) enterPip();
   }
 
   @Override
@@ -430,11 +488,12 @@ public class MainActivity extends BridgeActivity {
   public void onStop() {
     super.onStop();
     boolean pip = Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode();
-    if (mp != null && !pip) { try { mp.pause(); } catch (Throwable e) { } }
+    if (mp != null && !pip && !bgPlay) { try { mp.pause(); } catch (Throwable e) { } }
   }
 
   @Override
   public void onDestroy() {
+    try { unregisterReceiver(noisy); } catch (Throwable e) { }
     try {
       if (mp != null) { mp.stop(); mp.detachViews(); mp.release(); }
       if (libVLC != null) libVLC.release();
@@ -446,6 +505,7 @@ public class MainActivity extends BridgeActivity {
   public void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
     getBridge().getWebView().addJavascriptInterface(new NativeApi(), "NativePlayer");
+    ContextCompat.registerReceiver(this, noisy, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_EXPORTED);
     handle(getIntent());
   }
 
