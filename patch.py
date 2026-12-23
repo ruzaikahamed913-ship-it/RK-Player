@@ -1,6 +1,6 @@
 import os, shutil, zlib, struct
 
-# ---------- 1. manifest: "Open with" for video/audio + Picture-in-Picture ----------
+# ---------- 1. manifest: "Open with" + permission to list documents ----------
 mp = 'android/app/src/main/AndroidManifest.xml'
 m = open(mp, encoding='utf-8').read()
 flt = '''        <intent-filter>
@@ -9,39 +9,48 @@ flt = '''        <intent-filter>
             <category android:name="android.intent.category.BROWSABLE" />
             <data android:scheme="content" />
             <data android:scheme="file" />
-            <data android:mimeType="video/*" />
-            <data android:mimeType="audio/*" />
-            <data android:mimeType="application/x-matroska" />
+            <data android:mimeType="application/pdf" />
+            <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+            <data android:mimeType="text/plain" />
         </intent-filter>
 '''
-if 'video/*' not in m:
+if 'application/pdf' not in m:
     i = m.index('</activity>')
     m = m[:i] + flt + '    ' + m[i:]
-if 'supportsPictureInPicture' not in m:
-    m = m.replace('<activity', '<activity android:supportsPictureInPicture="true"', 1)
-if 'READ_MEDIA_VIDEO' not in m:
-    perms = '''    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
-    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+if 'MANAGE_EXTERNAL_STORAGE' not in m:
+    perms = '''    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
 '''
     j = m.rindex('</manifest>')
     m = m[:j] + perms + m[j:]
+
+# ---------- FileProvider (for the Share button) ----------
+if 'fileprovider' not in m:
+    prov = '''        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+'''
+    k = m.index('</application>')
+    m = m[:k] + prov + m[k:]
 open(mp, 'w', encoding='utf-8').write(m)
-dst = 'android/app/src/main/java/com/ruzaik/player/'
+
+xdir = 'android/app/src/main/res/xml'
+os.makedirs(xdir, exist_ok=True)
+with open(xdir + '/file_paths.xml', 'w', encoding='utf-8') as f:
+    f.write('<?xml version="1.0" encoding="utf-8"?>\n<paths>\n    <cache-path name="share" path="share/" />\n</paths>\n')
+
+dst = 'android/app/src/main/java/com/ruzaik/reader/'
 os.makedirs(dst, exist_ok=True)
 shutil.copy('native/MainActivity.java', dst + 'MainActivity.java')
-print('manifest + activity patched')
+print('manifest + activity + fileprovider patched')
 
-# ---------- VLC engine (plays MKV, AVI, FLV, HEVC, AC3, DTS ...) ----------
-gp = 'android/app/build.gradle'
-g = open(gp, encoding='utf-8').read()
-if 'libvlc' not in g:
-    g = g.replace('dependencies {', 'dependencies {\n    implementation "org.videolan.android:libvlc-all:3.6.0"', 1)
-    g = g.replace('defaultConfig {', 'defaultConfig {\n        ndk { abiFilters "armeabi-v7a", "arm64-v8a" }', 1)
-open(gp, 'w', encoding='utf-8').write(g)
-print('vlc dependency added')
-
-# ---------- use Google's mirror of Maven Central (avoids "429 Too Many Requests") ----------
+# ---------- Google mirror of Maven Central (avoids "429 Too Many Requests") ----------
 init = """def MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/"
 def swap = { repos ->
   repos.configureEach { repo ->
@@ -60,20 +69,28 @@ os.makedirs(d, exist_ok=True)
 open(os.path.join(d, 'mirror.gradle'), 'w').write(init)
 print('maven mirror enabled')
 
-# ---------- 2. app icon: orange play button on dark background ----------
+# ---------- 2. App icon (blue square, white page) ----------
 def glyph(u, v):
-    O = (249, 115, 22, 255); W = (255, 255, 255, 255)
-    if (u - .5) ** 2 + (v - .5) ** 2 <= 0.27 ** 2:
-        if 0.42 <= u <= 0.65 and abs(v - .5) <= 0.11 * (0.65 - u) / 0.23:
-            return W
-        return O
+    W = (255, 255, 255, 255); B = (42, 109, 244, 255); G = (205, 215, 235, 255)
+    if 0.30 <= u <= 0.70 and 0.20 <= v <= 0.80:
+        if u > 0.58 and v < 0.32:
+            return None if (u - 0.58) > (v - 0.20) else G
+        for ly in (0.45, 0.55, 0.65):
+            if abs(v - ly) < 0.012 and 0.36 <= u <= 0.64:
+                return B
+        return W
     return None
 
-def legacy(u, v): return glyph(u, v) or (17, 24, 39, 255)
+def legacy(u, v):
+    return glyph(u, v) or (42, 109, 244, 255)
+
 def rnd(u, v):
-    if (u - .5) ** 2 + (v - .5) ** 2 > .25: return (0, 0, 0, 0)
+    if (u - .5) ** 2 + (v - .5) ** 2 > .25:
+        return (0, 0, 0, 0)
     return legacy(u, v)
-def fore(u, v): return glyph((u - .5) / .75 + .5, (v - .5) / .75 + .5) or (0, 0, 0, 0)
+
+def fore(u, v):
+    return glyph((u - .5) / .75 + .5, (v - .5) / .75 + .5) or (0, 0, 0, 0)
 
 def write_png(path, size, fn):
     raw = bytearray()
@@ -95,7 +112,7 @@ try:
             write_png(p + 'ic_launcher_round.png', a, rnd)
             write_png(p + 'ic_launcher_foreground.png', f, fore)
     os.makedirs(res + 'values', exist_ok=True)
-    open(res + 'values/ic_launcher_background.xml', 'w').write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#111827</color>\n</resources>\n')
+    open(res + 'values/ic_launcher_background.xml', 'w').write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#2A6DF4</color>\n</resources>\n')
     print('icons done')
 except Exception as e:
     print('icon step skipped:', e)

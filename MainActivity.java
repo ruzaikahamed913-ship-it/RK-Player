@@ -1,245 +1,365 @@
-package com.ruzaik.player;
+package com.ruzaik.reader;
 
-import android.app.PictureInPictureParams;
-import android.content.BroadcastReceiver;
-import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
-import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
-import android.content.res.Configuration;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
 import android.database.Cursor;
-import android.graphics.Bitmap;
-import android.graphics.Color;
-import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.ParcelFileDescriptor;
-import android.provider.MediaStore;
+import android.os.Environment;
 import android.provider.OpenableColumns;
 import android.util.Base64;
-import android.util.Rational;
-import android.util.Size;
-import android.view.ViewGroup;
-import android.view.WindowManager;
+import android.provider.Settings;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
-import androidx.core.view.WindowCompat;
-import androidx.core.view.WindowInsetsCompat;
-import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.core.content.FileProvider;
+import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
-import java.io.ByteArrayOutputStream;
+import com.getcapacitor.BridgeWebViewClient;
+import java.io.ByteArrayInputStream;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.io.FileInputStream;
 import java.io.InputStream;
-import java.lang.reflect.Method;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map.Entry;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
-import org.videolan.libvlc.LibVLC;
-import org.videolan.libvlc.Media;
-import org.videolan.libvlc.MediaPlayer;
-import org.videolan.libvlc.util.VLCVideoLayout;
 
 public class MainActivity extends BridgeActivity {
-  private static final int PICK = 77;
-  private final List<Uri> uris = Collections.synchronizedList(new ArrayList<Uri>());
-  private final Map<String, Integer> uriIdx = new HashMap<>();
-  private final ExecutorService thumbPool = Executors.newSingleThreadExecutor();
-  private final Set<Integer> thumbBusy = Collections.newSetFromMap(new ConcurrentHashMap<Integer, Boolean>());
+  private static class Doc { File file; Uri uri; }
+
+  private static final Set<String> EXT = new HashSet<>(Arrays.asList("pdf", "docx", "txt", "md"));
+  private final List<Doc> docs = Collections.synchronizedList(new ArrayList<Doc>());
   private volatile String pendingJson = null;
-  private volatile boolean isPlaying = false;
 
-  private LibVLC libVLC;
-  private MediaPlayer mp;
-  private VLCVideoLayout vlcLayout;
-  private ParcelFileDescriptor curPfd;
-  private volatile boolean ended = false, buffering = false;
-  private volatile String error = null;
-  private int vw = 0, vh = 0;
-  private float rate = 1f;
-  private boolean muted = false;
-  private volatile boolean autoPip = true, bgPlay = false, pauseNoisy = true;
-  private volatile String decoder = "auto", audioLang = "", subLang = "";
-  private volatile int boost = 100;
-  private volatile long audioDelay = 0;
-
-  private final BroadcastReceiver noisy = new BroadcastReceiver() {
-    @Override public void onReceive(Context c, Intent i) {
-      if (pauseNoisy && mp != null) { try { mp.pause(); } catch (Throwable e) { } }
-    }
-  };
-
-  /* ---------- functions the web page calls as NativePlayer.xxx() ---------- */
+  /* functions the web page calls as NativeDocs.xxx() */
   private class NativeApi {
-    @JavascriptInterface public void scan() { runOnUiThread(() -> doScan()); }
-    @JavascriptInterface public void setConfig(String json) {
-      try {
-        JSONObject o = new JSONObject(json);
-        autoPip = o.optBoolean("autoPip", true);
-        bgPlay = o.optBoolean("bgPlay", false);
-        pauseNoisy = o.optBoolean("pauseNoisy", true);
-        decoder = o.optString("decoder", "auto");
-        boost = o.optInt("boost", 100);
-        audioDelay = o.optLong("audioDelay", 0);
-        audioLang = o.optString("audioLang", "");
-        subLang = o.optString("subLang", "");
-        runOnUiThread(() -> applyAudioCfg());
-      } catch (Exception e) { }
-    }
-    @JavascriptInterface public void setZoom(final float z, final float x, final float y) {
-      runOnUiThread(() -> {
-        if (vlcLayout == null) return;
-        vlcLayout.setScaleX(z); vlcLayout.setScaleY(z);
-        vlcLayout.setTranslationX(x); vlcLayout.setTranslationY(y);
-      });
-    }
-    @JavascriptInterface public void clearThumbs() {
-      File[] fs = new File(getCacheDir(), "th").listFiles();
-      if (fs != null) for (File f : fs) f.delete();
-    }
-    @JavascriptInterface public void thumb(final int id) { makeThumb(id); }
-    @JavascriptInterface public void openSettings() {
-      runOnUiThread(() -> {
-        Intent i = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-        i.setData(Uri.parse("package:" + getPackageName()));
-        startActivity(i);
-      });
-    }
     @JavascriptInterface public String pending() { String s = pendingJson; pendingJson = null; return s == null ? "" : s; }
-    @JavascriptInterface public void pick() { runOnUiThread(() -> pickFiles()); }
-    @JavascriptInterface public String readText(int id) { return readTextFile(id); }
-    @JavascriptInterface public void open(final int id) { runOnUiThread(() -> { if (id >= 0 && id < uris.size()) openUri(uris.get(id)); }); }
-    @JavascriptInterface public void openUrl(final String url) { runOnUiThread(() -> openLink(url)); }
-    @JavascriptInterface public void playPause() { try { if (mp != null) { if (mp.isPlaying()) mp.pause(); else mp.play(); } } catch (Throwable e) { } }
-    @JavascriptInterface public void play() { try { if (mp != null) mp.play(); } catch (Throwable e) { } }
-    @JavascriptInterface public void pause() { try { if (mp != null) mp.pause(); } catch (Throwable e) { } }
-    @JavascriptInterface public void stop() { try { if (mp != null) mp.stop(); isPlaying = false; } catch (Throwable e) { } }
-    @JavascriptInterface public void seek(long ms) { try { if (mp != null) { mp.setTime(Math.max(0, ms)); ended = false; } } catch (Throwable e) { } }
-    @JavascriptInterface public void setRate(float r) { rate = r; try { if (mp != null) mp.setRate(r); } catch (Throwable e) { } }
-    @JavascriptInterface public void mute(boolean m) { muted = m; try { if (mp != null) mp.setVolume(m ? 0 : boost); } catch (Throwable e) { } }
-    @JavascriptInterface public void setScale(int n) { applyScale(n); }
-    @JavascriptInterface public String tracks(String kind) { return listTracks(kind); }
-    @JavascriptInterface public void setTrack(String kind, int id) { chooseTrack(kind, id); }
-    @JavascriptInterface public String state() { return stateString(); }
-
-    @JavascriptInterface public void immersive(final boolean on) { runOnUiThread(() -> applyImmersive(on)); }
-    @JavascriptInterface public void orientation(final String m) {
-      runOnUiThread(() -> {
-        int o = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
-        if ("landscape".equals(m)) o = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
-        else if ("portrait".equals(m)) o = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
-        setRequestedOrientation(o);
-      });
+    @JavascriptInterface public void scan() { runOnUiThread(() -> doScan()); }
+    @JavascriptInterface public void askAccess() { runOnUiThread(() -> requestAccess()); }
+    @JavascriptInterface public String roots() { return rootsJson(); }
+    @JavascriptInterface public String listDirs(String path) { return listDirsJson(path); }
+    @JavascriptInterface public boolean mkdir(String parent, String name) { return makeDir(parent, name); }
+    @JavascriptInterface public String info(String pathsJson) { return infoJson(pathsJson); }
+    @JavascriptInterface public void fileOp(final String mode, final String pathsJson, final String dest) {
+      new Thread(() -> runFileOp(mode, pathsJson, dest)).start();
     }
-    @JavascriptInterface public void keepOn(final boolean on) {
-      runOnUiThread(() -> {
-        if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-      });
-    }
-    @JavascriptInterface public void setBrightness(final float b) {
-      runOnUiThread(() -> {
-        WindowManager.LayoutParams lp = getWindow().getAttributes();
-        lp.screenBrightness = b;
-        getWindow().setAttributes(lp);
-      });
-    }
-    @JavascriptInterface public float getBrightness() {
-      float b = getWindow().getAttributes().screenBrightness;
-      if (b < 0) {
-        try { b = android.provider.Settings.System.getInt(getContentResolver(), android.provider.Settings.System.SCREEN_BRIGHTNESS) / 255f; }
-        catch (Exception e) { b = 0.5f; }
-      }
-      return b;
-    }
-    @JavascriptInterface public int maxVolume() { return audio().getStreamMaxVolume(AudioManager.STREAM_MUSIC); }
-    @JavascriptInterface public int getVolume() { return audio().getStreamVolume(AudioManager.STREAM_MUSIC); }
-    @JavascriptInterface public void setVolume(int v) { audio().setStreamVolume(AudioManager.STREAM_MUSIC, v, 0); }
-    @JavascriptInterface public void pip() { runOnUiThread(() -> enterPip()); }
+    @JavascriptInterface public void shareDoc(final int id) { runOnUiThread(() -> shareExisting(id)); }
+    @JavascriptInterface public void shareBegin(final String token, final String name) { shareStart(token, name); }
+    @JavascriptInterface public void shareChunk(final String token, final String base64) { shareWrite(token, base64); }
+    @JavascriptInterface public void shareFinish(final String token) { runOnUiThread(() -> shareEnd(token)); }
   }
 
-  private AudioManager audio() { return (AudioManager) getSystemService(Context.AUDIO_SERVICE); }
+  /* ---------- permission ---------- */
+  private boolean hasAccess() {
+    if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager();
+    return checkSelfPermission("android.permission.READ_EXTERNAL_STORAGE") == PackageManager.PERMISSION_GRANTED;
+  }
 
-  /* ---------- VLC engine ---------- */
-  private void ensurePlayer() throws Exception {
-    if (mp != null) return;
-    ArrayList<String> opts = new ArrayList<>();
-    if (audioLang != null && !audioLang.isEmpty()) opts.add("--audio-language=" + audioLang);
-    if (subLang != null && !subLang.isEmpty()) opts.add("--sub-language=" + subLang);
-    libVLC = new LibVLC(this, opts);
-    mp = new MediaPlayer(libVLC);
-    vlcLayout = new VLCVideoLayout(this);
-    vlcLayout.setBackgroundColor(Color.BLACK);
-    WebView wv = getBridge().getWebView();
-    ViewGroup parent = (ViewGroup) wv.getParent();
-    parent.addView(vlcLayout, 0, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-    wv.setBackgroundColor(Color.TRANSPARENT);
-    for (Method m : MediaPlayer.class.getMethods()) {
-      if (m.getName().equals("attachViews") && m.getParameterTypes().length == 4) {
-        m.invoke(mp, vlcLayout, null, true, true);
-        break;
+  private void requestAccess() {
+    if (Build.VERSION.SDK_INT >= 30) {
+      try {
+        Intent i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+        i.setData(Uri.parse("package:" + getPackageName()));
+        startActivity(i);
+      } catch (Exception e) {
+        startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
       }
+    } else {
+      ActivityCompat.requestPermissions(this, new String[]{"android.permission.READ_EXTERNAL_STORAGE"}, 91);
     }
-    mp.setEventListener(new MediaPlayer.EventListener() {
-      @Override public void onEvent(MediaPlayer.Event e) {
-        switch (e.type) {
-          case MediaPlayer.Event.Playing: ended = false; buffering = false; applyAudioCfg(); break;
-          case MediaPlayer.Event.EndReached: ended = true; break;
-          case MediaPlayer.Event.EncounteredError: error = "This file could not be played."; break;
-          case MediaPlayer.Event.Buffering: buffering = e.getBuffering() < 100f; break;
-          default: break;
-        }
-      }
+  }
+
+  @Override
+  public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+    super.onRequestPermissionsResult(code, permissions, results);
+    if (code != 91) return;
+    if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) doScan();
+    else push("window.__perm&&window.__perm('need')");
+  }
+
+  @Override
+  public void onResume() {
+    super.onResume();
+    push("window.__resume&&window.__resume()");
+  }
+
+  private void push(final String js) {
+    runOnUiThread(() -> {
+      if (getBridge() != null && getBridge().getWebView() != null) getBridge().getWebView().evaluateJavascript(js, null);
     });
   }
 
-  private void startMedia(Media m) {
-    ended = false; buffering = false; error = null; vw = 0; vh = 0;
-    m.setHWDecoderEnabled(!"sw".equals(decoder), "hwplus".equals(decoder));
-    mp.setMedia(m);
-    m.release();
-    mp.play();
-    try { mp.setRate(rate); } catch (Throwable e) { }
-  }
-
-  private void openUri(Uri uri) {
+  /* ---------- storage roots (internal + SD card), folder browsing, file ops ---------- */
+  private String rootsJson() {
+    JSONArray out = new JSONArray();
     try {
-      ensurePlayer();
-      ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r");
-      if (curPfd != null) { try { curPfd.close(); } catch (Exception e) { } }
-      curPfd = pfd;
-      startMedia(new Media(libVLC, pfd.getFileDescriptor()));
-    } catch (Throwable e) { error = "Player engine could not start: " + e.getClass().getSimpleName(); }
+      out.put(new JSONObject().put("name", "Internal storage").put("path", Environment.getExternalStorageDirectory().getAbsolutePath()));
+      StorageManager sm = (StorageManager) getSystemService(Context.STORAGE_SERVICE);
+      for (StorageVolume v : sm.getStorageVolumes()) {
+        if (v.isPrimary()) continue;
+        File d = null;
+        try { d = (File) StorageVolume.class.getMethod("getDirectory").invoke(v); } catch (Throwable e) { }
+        if (d == null) continue;
+        String name = v.getDescription(this);
+        out.put(new JSONObject().put("name", name == null ? "SD card" : name).put("path", d.getAbsolutePath()));
+      }
+    } catch (Throwable e) { }
+    return out.toString();
   }
 
-  private void openLink(String url) {
+  private String listDirsJson(String path) {
+    JSONArray out = new JSONArray();
     try {
-      ensurePlayer();
-      startMedia(new Media(libVLC, Uri.parse(url)));
-    } catch (Throwable e) { error = "Could not open this link."; }
+      File[] kids = new File(path).listFiles();
+      if (kids != null) {
+        Arrays.sort(kids, (a, b) -> a.getName().compareToIgnoreCase(b.getName()));
+        for (File f : kids) if (f.isDirectory() && !f.getName().startsWith(".")) out.put(new JSONObject().put("n", f.getName()).put("p", f.getAbsolutePath()));
+      }
+    } catch (Throwable e) { }
+    return out.toString();
   }
 
-  private void applyAudioCfg() {
-    if (mp == null) return;
-    try { if (!muted) mp.setVolume(boost); } catch (Throwable e) { }
-    try { MediaPlayer.class.getMethod("setAudioDelay", long.class).invoke(mp, audioDelay * 1000L); } catch (Throwable e) { }
+  private boolean makeDir(String parent, String name) {
+    if (name == null || name.trim().isEmpty() || name.contains("/")) return false;
+    return new File(parent, name.trim()).mkdirs();
   }
 
-  /* Back button: ask the page first (player -> folder list -> folders), exit only from the top screen */
+  private List<String> parsePaths(String json) {
+    List<String> out = new ArrayList<>();
+    try { JSONArray a = new JSONArray(json); for (int i = 0; i < a.length(); i++) out.add(a.getString(i)); } catch (Exception e) { }
+    return out;
+  }
+
+  private String infoJson(String pathsJson) {
+    long files = 0, bytes = 0;
+    for (String p : parsePaths(pathsJson)) {
+      long[] r = countTree(new File(p));
+      files += r[0]; bytes += r[1];
+    }
+    try { return new JSONObject().put("files", files).put("bytes", bytes).toString(); } catch (Exception e) { return "{}"; }
+  }
+
+  private long[] countTree(File f) {
+    long files = 0, bytes = 0;
+    if (f.isDirectory()) {
+      File[] kids = f.listFiles();
+      if (kids != null) for (File k : kids) { long[] r = countTree(k); files += r[0]; bytes += r[1]; }
+    } else { files = 1; bytes = f.length(); }
+    return new long[]{files, bytes};
+  }
+
+  private File uniqueDest(File target) {
+    if (!target.exists()) return target;
+    String n = target.getName(), base = n, ext = "";
+    int k = n.lastIndexOf('.');
+    if (k > 0) { base = n.substring(0, k); ext = n.substring(k); }
+    File parent = target.getParentFile();
+    for (int i = 2; i < 1000; i++) {
+      File t = new File(parent, base + " (" + i + ")" + ext);
+      if (!t.exists()) return t;
+    }
+    return target;
+  }
+
+  private void copyTree(File src, File dst) throws Exception {
+    if (src.isDirectory()) {
+      dst.mkdirs();
+      File[] kids = src.listFiles();
+      if (kids != null) for (File k : kids) copyTree(k, new File(dst, k.getName()));
+    } else {
+      dst.getParentFile().mkdirs();
+      Files.copy(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING);
+    }
+  }
+
+  private boolean deleteTree(File f) {
+    if (f.isDirectory()) {
+      File[] kids = f.listFiles();
+      if (kids != null) for (File k : kids) deleteTree(k);
+    }
+    return f.delete();
+  }
+
+  private void runFileOp(String mode, String pathsJson, String dest) {
+    int ok = 0, fail = 0; String lastErr = null;
+    for (String p : parsePaths(pathsJson)) {
+      try {
+        File src = new File(p);
+        if ("delete".equals(mode)) {
+          if (deleteTree(src)) ok++; else fail++;
+        } else {
+          File target = uniqueDest(new File(dest, src.getName()));
+          copyTree(src, target);
+          if ("move".equals(mode)) deleteTree(src);
+          ok++;
+        }
+      } catch (Throwable e) { fail++; lastErr = e.getClass().getSimpleName(); }
+    }
+    try {
+      JSONObject r = new JSONObject().put("mode", mode).put("ok", ok).put("fail", fail);
+      if (lastErr != null) r.put("err", lastErr);
+      push("window.__opdone&&window.__opdone(" + r.toString() + ")");
+    } catch (Exception e) { }
+  }
+
+  /* ---------- share a document (system chooser: WhatsApp, Gmail, Files, Bluetooth, etc.) ---------- */
+  private final Map<String, File> shareTmp = new ConcurrentHashMap<>();
+  private final Map<String, FileOutputStream> shareStreams = new ConcurrentHashMap<>();
+
+  private String mimeFor(String name) {
+    String n = name.toLowerCase(Locale.ROOT);
+    if (n.endsWith(".pdf")) return "application/pdf";
+    if (n.endsWith(".docx")) return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    if (n.endsWith(".txt") || n.endsWith(".md")) return "text/plain";
+    return "application/octet-stream";
+  }
+
+  private String sanitize(String name) {
+    String n = name.replaceAll("[^A-Za-z0-9._\\- ]", "_");
+    return n.isEmpty() ? "document" : n;
+  }
+
+  private void launchShare(File f, String mime) {
+    try {
+      Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", f);
+      Intent send = new Intent(Intent.ACTION_SEND);
+      send.setType(mime);
+      send.putExtra(Intent.EXTRA_STREAM, uri);
+      send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+      startActivity(Intent.createChooser(send, "Share"));
+    } catch (Exception e) { }
+  }
+
+  private void shareExisting(int id) {
+    try {
+      Doc d = docs.get(id);
+      String name = d.file != null ? d.file.getName() : displayName(d.uri);
+      File dir = new File(getCacheDir(), "share");
+      dir.mkdirs();
+      File out = new File(dir, sanitize(name));
+      try (InputStream in = d.file != null ? new FileInputStream(d.file) : getContentResolver().openInputStream(d.uri);
+           FileOutputStream os = new FileOutputStream(out)) {
+        byte[] buf = new byte[65536];
+        int n;
+        while (in != null && (n = in.read(buf)) > 0) os.write(buf, 0, n);
+      }
+      launchShare(out, mimeFor(name));
+    } catch (Exception e) { }
+  }
+
+  private void shareStart(String token, String name) {
+    try {
+      File dir = new File(getCacheDir(), "share");
+      dir.mkdirs();
+      File f = new File(dir, sanitize(name));
+      shareTmp.put(token, f);
+      shareStreams.put(token, new FileOutputStream(f));
+    } catch (Exception e) { }
+  }
+
+  private void shareWrite(String token, String base64) {
+    try {
+      FileOutputStream fo = shareStreams.get(token);
+      if (fo != null) fo.write(Base64.decode(base64, Base64.NO_WRAP));
+    } catch (Exception e) { }
+  }
+
+  private void shareEnd(String token) {
+    try {
+      FileOutputStream fo = shareStreams.remove(token);
+      if (fo != null) fo.close();
+      File f = shareTmp.remove(token);
+      if (f != null) launchShare(f, mimeFor(f.getName()));
+    } catch (Exception e) { }
+  }
+
+  /* ---------- find documents on the phone ---------- */
+  private void doScan() {
+    if (!hasAccess()) { push("window.__perm&&window.__perm('need')"); return; }
+    new Thread(() -> {
+      JSONArray out = new JSONArray();
+      try { walk(out); } catch (Throwable e) { }
+      push("window.__library(" + out.toString() + ")");
+    }).start();
+  }
+
+  private void walk(JSONArray out) throws Exception {
+    ArrayDeque<File> stack = new ArrayDeque<>();
+    stack.push(Environment.getExternalStorageDirectory());
+    int count = 0;
+    while (!stack.isEmpty() && count < 40000) {
+      File dir = stack.pop();
+      File[] kids = dir.listFiles();
+      if (kids == null) continue;
+      for (File f : kids) {
+        String n = f.getName();
+        if (n.startsWith(".")) continue;
+        if (f.isDirectory()) { if (!"Android".equals(n)) stack.push(f); continue; }
+        int k = n.lastIndexOf('.');
+        if (k < 0) continue;
+        String e = n.substring(k + 1).toLowerCase(Locale.ROOT);
+        if (!EXT.contains(e)) continue;
+        Doc d = new Doc();
+        d.file = f;
+        int id;
+        synchronized (docs) { id = docs.size(); docs.add(d); }
+        out.put(new JSONObject().put("id", id).put("n", n).put("s", f.length()).put("m", f.lastModified() / 1000).put("f", dir.getAbsolutePath()).put("e", e));
+        count++;
+      }
+    }
+  }
+
+  /* ---------- hands a document to the page (no copying) ---------- */
+  private class DocClient extends BridgeWebViewClient {
+    DocClient(Bridge b) { super(b); }
+
+    @Override
+    public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+      Uri u = request.getUrl();
+      if (u != null && "/_doc".equals(u.getPath())) {
+        try {
+          return serve(u);
+        } catch (Exception e) {
+          return new WebResourceResponse("text/plain", "utf-8", 404, "Not found", new HashMap<String, String>(), new ByteArrayInputStream(new byte[0]));
+        }
+      }
+      return super.shouldInterceptRequest(view, request);
+    }
+  }
+
+  private WebResourceResponse serve(Uri u) throws Exception {
+    Doc d = docs.get(Integer.parseInt(u.getQueryParameter("id")));
+    InputStream in;
+    long len = -1;
+    if (d.file != null) { in = new FileInputStream(d.file); len = d.file.length(); }
+    else { in = getContentResolver().openInputStream(d.uri); }
+    Map<String, String> h = new HashMap<>();
+    h.put("Access-Control-Allow-Origin", "*");
+    if (len >= 0) h.put("Content-Length", String.valueOf(len));
+    return new WebResourceResponse("application/octet-stream", null, 200, "OK", h, in);
+  }
+
+  /* ---------- back button: page decides (document -> list -> exit) ---------- */
   @Override
   public void onBackPressed() {
     WebView wv = getBridge() != null ? getBridge().getWebView() : null;
@@ -249,179 +369,19 @@ public class MainActivity extends BridgeActivity {
     });
   }
 
-  private void applyScale(int n) {
-    try {
-      String[] names = {"SURFACE_BEST_FIT", "SURFACE_FIT_SCREEN", "SURFACE_FILL", "SURFACE_16_9", "SURFACE_4_3", "SURFACE_ORIGINAL"};
-      Class<?> c = Class.forName("org.videolan.libvlc.MediaPlayer$ScaleType");
-      Object val = null;
-      for (Object o : c.getEnumConstants()) { if (o.toString().equals(names[n])) val = o; }
-      if (val != null && mp != null) MediaPlayer.class.getMethod("setVideoScale", c).invoke(mp, val);
-    } catch (Throwable e) { }
-  }
-
-  private String listTracks(String kind) {
-    JSONArray out = new JSONArray();
-    try {
-      boolean audio = "audio".equals(kind);
-      Object[] arr = (Object[]) MediaPlayer.class.getMethod(audio ? "getAudioTracks" : "getSpuTracks").invoke(mp);
-      int cur = (Integer) MediaPlayer.class.getMethod(audio ? "getAudioTrack" : "getSpuTrack").invoke(mp);
-      if (arr != null) {
-        for (Object t : arr) {
-          int id = t.getClass().getField("id").getInt(t);
-          String name = String.valueOf(t.getClass().getField("name").get(t));
-          out.put(new JSONObject().put("id", id).put("name", name).put("cur", id == cur));
-        }
-      }
-    } catch (Throwable e) { }
-    return out.toString();
-  }
-
-  private void chooseTrack(String kind, int id) {
-    try { MediaPlayer.class.getMethod("audio".equals(kind) ? "setAudioTrack" : "setSpuTrack", int.class).invoke(mp, id); } catch (Throwable e) { }
-  }
-
-  private String stateString() {
-    if (mp == null) return "0|0|0|0|0|0|" + (error == null ? "" : error) + "|0";
-    try {
-      boolean p = mp.isPlaying();
-      isPlaying = p;
-      if (vw == 0) {
-        try {
-          Object vt = MediaPlayer.class.getMethod("getCurrentVideoTrack").invoke(mp);
-          if (vt != null) { vw = vt.getClass().getField("width").getInt(vt); vh = vt.getClass().getField("height").getInt(vt); }
-        } catch (Throwable e) { }
-      }
-      return mp.getTime() + "|" + mp.getLength() + "|" + (p ? 1 : 0) + "|" + vw + "|" + vh + "|" + (ended ? 1 : 0) + "|" + (error == null ? "" : error) + "|" + (buffering ? 1 : 0);
-    } catch (Throwable e) { return "0|0|0|0|0|0||0"; }
-  }
-
-  /* ---------- media library (folders list) ---------- */
-  private void push(final String js) {
-    runOnUiThread(() -> {
-      if (getBridge() != null && getBridge().getWebView() != null) getBridge().getWebView().evaluateJavascript(js, null);
-    });
-  }
-
-  private String[] perms() {
-    if (Build.VERSION.SDK_INT >= 33) return new String[]{"android.permission.READ_MEDIA_VIDEO", "android.permission.READ_MEDIA_AUDIO"};
-    return new String[]{"android.permission.READ_EXTERNAL_STORAGE"};
-  }
-
-  private boolean has(String p) { return checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED; }
-
-  private void doScan() {
-    final String[] p = perms();
-    if (!has(p[0])) { ActivityCompat.requestPermissions(this, p, 91); return; }
-    final boolean audioOk = p.length < 2 || has(p[1]);
-    new Thread(() -> {
-      try {
-        JSONArray out = new JSONArray();
-        queryInto(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "v", out);
-        if (audioOk) queryInto(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "a", out);
-        push("window.__library(" + out.toString() + ")");
-      } catch (Exception e) { push("window.__library([])"); }
-    }).start();
-  }
-
-  private void queryInto(Uri base, String type, JSONArray out) throws Exception {
-    String[] cols = {"_id", "_display_name", "_size", "duration", "_data", "date_modified"};
-    try (Cursor c = getContentResolver().query(base, cols, null, null, null)) {
-      if (c == null) return;
-      while (c.moveToNext()) {
-        String name = c.getString(1);
-        if (name == null) continue;
-        String path = c.getString(4);
-        int k = path == null ? -1 : path.lastIndexOf('/');
-        String folder = k > 0 ? path.substring(0, k) : "Other";
-        Uri u = ContentUris.withAppendedId(base, c.getLong(0));
-        int id;
-        synchronized (uris) {
-          Integer have = uriIdx.get(u.toString());
-          if (have == null) { have = uris.size(); uris.add(u); uriIdx.put(u.toString(), have); }
-          id = have;
-        }
-        out.put(new JSONObject().put("id", id).put("n", name).put("s", c.getLong(2)).put("d", c.getLong(3)).put("f", folder).put("t", type).put("m", c.getLong(5)));
-      }
-    }
-  }
-
-  private void makeThumb(final int id) {
-    if (!thumbBusy.add(id)) return;
-    thumbPool.execute(() -> {
-      try {
-        Uri u = uris.get(id);
-        File dir = new File(getCacheDir(), "th");
-        dir.mkdirs();
-        File f = new File(dir, "v" + ContentUris.parseId(u) + ".jpg");
-        byte[] data = null;
-        if (f.exists()) {
-          data = new byte[(int) f.length()];
-          try (FileInputStream fi = new FileInputStream(f)) {
-            int off = 0, n;
-            while (off < data.length && (n = fi.read(data, off, data.length - off)) > 0) off += n;
-          }
-        } else {
-          Bitmap bm;
-          if (Build.VERSION.SDK_INT >= 29) bm = getContentResolver().loadThumbnail(u, new Size(320, 180), null);
-          else bm = MediaStore.Video.Thumbnails.getThumbnail(getContentResolver(), ContentUris.parseId(u), MediaStore.Video.Thumbnails.MINI_KIND, null);
-          if (bm != null) {
-            ByteArrayOutputStream bo = new ByteArrayOutputStream();
-            bm.compress(Bitmap.CompressFormat.JPEG, 75, bo);
-            data = bo.toByteArray();
-            try (FileOutputStream fo = new FileOutputStream(f)) { fo.write(data); }
-          }
-        }
-        if (data != null) push("window.__thumb(" + id + ",'data:image/jpeg;base64," + Base64.encodeToString(data, Base64.NO_WRAP) + "')");
-      } catch (Exception e) { }
-      thumbBusy.remove(id);
-    });
+  @Override
+  public void onCreate(Bundle savedInstanceState) {
+    super.onCreate(savedInstanceState);
+    WebView wv = getBridge().getWebView();
+    wv.addJavascriptInterface(new NativeApi(), "NativeDocs");
+    wv.setWebViewClient(new DocClient(getBridge()));
+    handle(getIntent());
   }
 
   @Override
-  public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
-    super.onRequestPermissionsResult(code, permissions, results);
-    if (code != 91) return;
-    if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) doScan();
-    else push("window.__perm&&window.__perm('denied')");
-  }
-
-  /* ---------- file picking ---------- */
-  private void pickFiles() {
-    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-    i.addCategory(Intent.CATEGORY_OPENABLE);
-    i.setType("*/*");
-    i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-    startActivityForResult(i, PICK);
-  }
-
-  @Override
-  public void onActivityResult(int req, int res, Intent data) {
-    super.onActivityResult(req, res, data);
-    if (req != PICK || res != RESULT_OK || data == null) return;
-    List<Uri> picked = new ArrayList<>();
-    if (data.getClipData() != null) {
-      for (int i = 0; i < data.getClipData().getItemCount(); i++) picked.add(data.getClipData().getItemAt(i).getUri());
-    } else if (data.getData() != null) picked.add(data.getData());
-    try {
-      JSONArray arr = new JSONArray();
-      for (Uri u : picked) {
-        int id;
-        synchronized (uris) { id = uris.size(); uris.add(u); }
-        arr.put(new JSONObject().put("id", id).put("name", displayName(u)).put("size", sizeOf(u)));
-      }
-      final String js = "window.__picked&&window.__picked(" + arr.toString() + ")";
-      getBridge().getWebView().post(() -> getBridge().getWebView().evaluateJavascript(js, null));
-    } catch (Exception e) { }
-  }
-
-  private String readTextFile(int id) {
-    try (InputStream in = getContentResolver().openInputStream(uris.get(id))) {
-      ByteArrayOutputStream bo = new ByteArrayOutputStream();
-      byte[] buf = new byte[8192];
-      int n, total = 0;
-      while ((n = in.read(buf)) > 0 && total < 5000000) { bo.write(buf, 0, n); total += n; }
-      return new String(bo.toByteArray(), "UTF-8");
-    } catch (Exception e) { return ""; }
+  public void onNewIntent(Intent intent) {
+    super.onNewIntent(intent);
+    handle(intent);
   }
 
   private String displayName(Uri uri) {
@@ -434,7 +394,13 @@ public class MainActivity extends BridgeActivity {
     } catch (Exception e) { }
     if (name == null || name.isEmpty()) {
       String p = uri.getLastPathSegment();
-      name = (p == null || p.isEmpty()) ? "Video" : p;
+      name = (p == null || p.isEmpty()) ? "file" : p;
+    }
+    if (!name.contains(".")) {
+      String t = getContentResolver().getType(uri);
+      if ("application/pdf".equals(t)) name += ".pdf";
+      else if (t != null && t.contains("wordprocessingml")) name += ".docx";
+      else if ("text/plain".equals(t)) name += ".txt";
     }
     return name;
   }
@@ -449,84 +415,17 @@ public class MainActivity extends BridgeActivity {
     return 0;
   }
 
-  /* ---------- window helpers ---------- */
-  private void applyImmersive(boolean on) {
-    WindowCompat.setDecorFitsSystemWindows(getWindow(), !on);
-    WindowInsetsControllerCompat c = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
-    if (c == null) return;
-    if (on) {
-      c.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-      c.hide(WindowInsetsCompat.Type.systemBars());
-    } else {
-      c.show(WindowInsetsCompat.Type.systemBars());
-    }
-  }
-
-  private void enterPip() {
-    if (Build.VERSION.SDK_INT >= 26) {
-      try { enterPictureInPictureMode(new PictureInPictureParams.Builder().setAspectRatio(new Rational(16, 9)).build()); }
-      catch (Exception e) { }
-    }
-  }
-
-  @Override
-  public void onUserLeaveHint() {
-    super.onUserLeaveHint();
-    if (isPlaying && autoPip) enterPip();
-  }
-
-  @Override
-  public void onPictureInPictureModeChanged(boolean inPip, Configuration cfg) {
-    super.onPictureInPictureModeChanged(inPip, cfg);
-    runOnUiThread(() -> {
-      if (getBridge() != null && getBridge().getWebView() != null)
-        getBridge().getWebView().evaluateJavascript("window.__pip&&window.__pip(" + inPip + ")", null);
-    });
-  }
-
-  @Override
-  public void onStop() {
-    super.onStop();
-    boolean pip = Build.VERSION.SDK_INT >= 24 && isInPictureInPictureMode();
-    if (mp != null && !pip && !bgPlay) { try { mp.pause(); } catch (Throwable e) { } }
-  }
-
-  @Override
-  public void onDestroy() {
-    try { unregisterReceiver(noisy); } catch (Throwable e) { }
-    try {
-      if (mp != null) { mp.stop(); mp.detachViews(); mp.release(); }
-      if (libVLC != null) libVLC.release();
-    } catch (Throwable e) { }
-    super.onDestroy();
-  }
-
-  @Override
-  public void onCreate(Bundle savedInstanceState) {
-    super.onCreate(savedInstanceState);
-    getBridge().getWebView().addJavascriptInterface(new NativeApi(), "NativePlayer");
-    ContextCompat.registerReceiver(this, noisy, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_EXPORTED);
-    handle(getIntent());
-  }
-
-  @Override
-  public void onNewIntent(Intent intent) {
-    super.onNewIntent(intent);
-    handle(intent);
-  }
-
-  /* a video was opened from the gallery / file manager ("Open with") */
+  /* a document was opened from another app ("Open with") */
   private void handle(Intent intent) {
     if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getData() == null) return;
     try {
       Uri uri = intent.getData();
+      Doc d = new Doc();
+      d.uri = uri;
       int id;
-      synchronized (uris) { id = uris.size(); uris.add(uri); }
+      synchronized (docs) { id = docs.size(); docs.add(d); }
       pendingJson = new JSONObject().put("id", id).put("name", displayName(uri)).put("size", sizeOf(uri)).toString();
-      runOnUiThread(() -> {
-        if (getBridge() != null && getBridge().getWebView() != null)
-          getBridge().getWebView().evaluateJavascript("window.__checkNative&&window.__checkNative()", null);
-      });
+      push("window.__checkNative&&window.__checkNative()");
     } catch (Exception e) { }
   }
 }
